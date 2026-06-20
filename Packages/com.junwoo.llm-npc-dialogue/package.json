@@ -1,0 +1,35 @@
+{
+  "name": "com.junwoo.llm-npc-dialogue",
+  "version": "1.0.0",
+  "displayName": "LLM NPC Dialogue",
+  "description": "OpenAI API 기반 NPC 대화 시스템. Unity 게임에서 LLM과 자연어 대화하는 NPC를 쉽게 구현할 수 있습니다.",
+  "unity": "2022.3",
+  "unityRelease": "0f1",
+  "documentationUrl": "https://github.com/junwoo1206112/LLM-NPC-Dialogue-System",
+  "changelogUrl": "https://github.com/junwoo1206112/LLM-NPC-Dialogue-System/releases",
+  "licensesUrl": "https://github.com/junwoo1206112/LLM-NPC-Dialogue-System/blob/main/LICENSE",
+  "dependencies": {
+    "com.unity.nuget.newtonsoft-json": "3.2.1",
+    "com.unity.textmeshpro": "3.0.6"
+  },
+  "keywords": [
+    "npc",
+    "dialogue",
+    "llm",
+    "openai",
+    "chatgpt",
+    "ai"
+  ],
+  "author": {
+    "name": "Junwoo Kim",
+    "email": "junwoo1206112@gmail.com",
+    "url": "https://github.com/junwoo1206112"
+  },
+  "samples": [
+    {
+      "displayName": "Basic Dialogue",
+      "description": "기본 NPC 대화 UI 샘플. NPC 선택 → 대화 → 응답 스트리밍까지 구현.",
+      "path": "Samples~/BasicDialogue"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+    "name": "com.junwoo.llm-npc-dialogue.Editor",
+    "rootNamespace": "Junwoo.LLMNPCDialogue.Editor",
+    "references": [
+        "com.junwoo.llm-npc-dialogue.Runtime"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
