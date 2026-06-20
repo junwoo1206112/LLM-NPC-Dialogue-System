@@ -4,51 +4,62 @@ using System.Text;
 using System.Threading;
 using UnityEngine;
 using UnityEngine.Networking;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Serialization;
 
 namespace Junwoo.LLMNPCDialogue
 {
     /// <summary>
     /// OpenAI 호환 API 클라이언트.
-    /// 스트리밍(SSE)과 비스트리밍 방식을 모두 지원합니다.
+    /// v2: Newtonsoft.Json 사용, SSE 스트리밍 개선, 구조화 출력 지원.
     /// </summary>
     public class LLMClient
     {
-        /// <summary>API 요청 설정</summary>
         [Serializable]
         public class RequestSettings
         {
-            [Tooltip("API 엔드포인트 URL")]
             public string apiUrl = "https://api.openai.com/v1/chat/completions";
-
-            [Tooltip("API 키 (런타임에 설정)")]
             public string apiKey;
-
-            [Tooltip("모델 이름")]
             public string model = "gpt-4o-mini";
-
-            [Range(0f, 2f)]
             public float temperature = 0.7f;
-
-            [Range(0f, 1f)]
             public float topP = 0.9f;
-
             public int maxTokens = 300;
             public int timeoutSeconds = 30;
+            public bool useStructuredOutput = false;
+
+            /// <summary>
+            /// Structured Output을 위한 response_format 설정 (JSON Schema).
+            /// </summary>
+            [NonSerialized]
+            public Dictionary<string, object> responseFormat;
         }
 
         private RequestSettings settings;
         private CancellationTokenSource cts;
+        private UnityWebRequest currentRequest;
 
-        /// <summary>스트리밍 응답 수신 시 호출되는 콜백 (partial text)</summary>
+        private static readonly JsonSerializerSettings JsonSettings = new JsonSerializerSettings
+        {
+            NullValueHandling = NullValueHandling.Ignore,
+            ContractResolver = new CamelCaseContractResolver()
+        };
+
+        private class CamelCaseContractResolver : DefaultContractResolver
+        {
+            protected override string ResolvePropertyName(string propertyName)
+            {
+                return char.ToLowerInvariant(propertyName[0]) + propertyName.Substring(1);
+            }
+        }
+
+        // Events
+        /// <summary>스트리밍 응답 수신 시 (변경된 부분만)</summary>
         public event Action<string> OnStreamChunk;
-
-        /// <summary>스트리밍 완료 시 호출되는 콜백 (full text)</summary>
+        /// <summary>스트리밍 완료 시 (전체 텍스트)</summary>
         public event Action<string> OnStreamComplete;
-
-        /// <summary>에러 발생 시 호출되는 콜백</summary>
+        /// <summary>에러 발생 시</summary>
         public event Action<string> OnError;
 
-        /// <summary>요청이 진행 중인지 여부</summary>
         public bool IsBusy => cts != null && !cts.IsCancellationRequested;
 
         public LLMClient(RequestSettings settings = null)
@@ -56,97 +67,53 @@ namespace Junwoo.LLMNPCDialogue
             this.settings = settings ?? new RequestSettings();
         }
 
-        /// <summary>
-        /// API 설정을 업데이트합니다.
-        /// </summary>
-        public void Configure(RequestSettings settings)
-        {
-            this.settings = settings;
-        }
-
-        /// <summary>
-        /// 현재 API 설정을 반환합니다.
-        /// </summary>
+        public void Configure(RequestSettings s) => settings = s;
         public RequestSettings GetSettings() => settings;
+        public void SetApiKey(string k) => settings.apiKey = k;
+
+        // ======================================================================
+        // Streaming Request (Coroutine 기반 — MonoBehaviour에서 호출)
+        // ======================================================================
 
         /// <summary>
-        /// API 키를 설정합니다 (PlayerPrefs 또는 런타임 입력).
-        /// </summary>
-        public void SetApiKey(string apiKey)
-        {
-            settings.apiKey = apiKey;
-        }
-
-        /// <summary>
-        /// 스트리밍 방식으로 채팅 완료를 요청합니다.
+        /// 스트리밍 요청을 시작합니다.
+        /// 이 메서드는 메인 스레드에서 호출되어야 합니다.
         /// </summary>
         public void SendChatStreaming(List<DialogueMessage> messages)
         {
             if (IsBusy)
             {
-                OnError?.Invoke("이미 요청이 진행 중입니다.");
+                OnError?.Invoke("Already busy with a previous request.");
                 return;
             }
-
             if (string.IsNullOrEmpty(settings.apiKey))
             {
-                OnError?.Invoke("API 키가 설정되지 않았습니다.");
+                OnError?.Invoke("API key is not set.");
                 return;
             }
 
             cts = new CancellationTokenSource();
-            UnityMainThreadDispatcher.RunOnMainThread(() =>
-                StartStreamingRequest(messages));
+            StartStreamingCoroutine(messages);
         }
 
-        /// <summary>
-        /// 비스트리밍 방식으로 채팅 완료를 요청합니다.
-        /// </summary>
-        public void SendChat(List<DialogueMessage> messages, Action<string> onComplete)
-        {
-            if (string.IsNullOrEmpty(settings.apiKey))
-            {
-                OnError?.Invoke("API 키가 설정되지 않았습니다.");
-                return;
-            }
-
-            UnityMainThreadDispatcher.RunOnMainThread(() =>
-                StartNonStreamingRequest(messages, onComplete));
-        }
-
-        /// <summary>
-        /// 진행 중인 요청을 취소합니다.
-        /// </summary>
-        public void Cancel()
-        {
-            if (cts != null)
-            {
-                cts.Cancel();
-                cts.Dispose();
-                cts = null;
-            }
-        }
-
-        // ---- Streaming Request ----
-
-        private async void StartStreamingRequest(List<DialogueMessage> messages)
+        private async void StartStreamingCoroutine(List<DialogueMessage> messages)
         {
             try
             {
                 string jsonBody = BuildRequestBody(messages, stream: true);
                 byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
 
-                using (UnityWebRequest request = new UnityWebRequest(settings.apiUrl, "POST"))
+                using (var request = new UnityWebRequest(settings.apiUrl, "POST"))
                 {
+                    currentRequest = request;
                     request.uploadHandler = new UploadHandlerRaw(bodyRaw);
-                    request.downloadHandler = new DownloadHandlerBuffer();
+                    request.downloadHandler = new StreamingDownloadHandler(OnSseData);
                     request.SetRequestHeader("Content-Type", "application/json");
                     request.SetRequestHeader("Authorization", $"Bearer {settings.apiKey}");
                     request.timeout = settings.timeoutSeconds;
 
                     var operation = request.SendWebRequest();
                     string fullResponse = "";
-                    string buffer = "";
 
                     while (!operation.isDone)
                     {
@@ -155,25 +122,7 @@ namespace Junwoo.LLMNPCDialogue
                             request.Abort();
                             return;
                         }
-
-                        // 스트리밍 데이터 수집 (DownloadHandler의 텍스트 변화 감지)
-                        string currentText = request.downloadHandler.text;
-                        if (currentText.Length > buffer.Length)
-                        {
-                            string newData = currentText.Substring(buffer.Length);
-                            buffer = currentText;
-                            ProcessStreamData(newData, ref fullResponse);
-                        }
-
                         await System.Threading.Tasks.Task.Yield();
-                    }
-
-                    // 마지막 남은 데이터 처리
-                    string finalText = request.downloadHandler.text;
-                    if (finalText.Length > buffer.Length)
-                    {
-                        string newData = finalText.Substring(buffer.Length);
-                        ProcessStreamData(newData, ref fullResponse);
                     }
 
                     if (request.result == UnityWebRequest.Result.Success)
@@ -182,9 +131,18 @@ namespace Junwoo.LLMNPCDialogue
                     }
                     else
                     {
-                        string error = $"API Error: {request.responseCode} - {request.error}";
-                        if (!string.IsNullOrEmpty(request.downloadHandler.text))
-                            error += $"\n{request.downloadHandler.text}";
+                        string error = $"API Error ({request.responseCode}): {request.error}";
+                        try
+                        {
+                            var errObj = JsonConvert.DeserializeObject<Dictionary<string, object>>(request.downloadHandler.text);
+                            if (errObj != null && errObj.ContainsKey("error"))
+                            {
+                                var err = JsonConvert.DeserializeObject<Dictionary<string, object>>(errObj["error"].ToString());
+                                if (err != null && err.ContainsKey("message"))
+                                    error = $"API Error: {err["message"]}";
+                            }
+                        }
+                        catch { }
                         OnError?.Invoke(error);
                     }
                 }
@@ -196,25 +154,36 @@ namespace Junwoo.LLMNPCDialogue
             }
             finally
             {
-                if (cts != null)
-                {
-                    cts.Dispose();
-                    cts = null;
-                }
+                currentRequest = null;
+                if (cts != null) { cts.Dispose(); cts = null; }
             }
         }
 
-        // ---- Non-Streaming Request ----
+        // ======================================================================
+        // Non-Streaming Request
+        // ======================================================================
 
-        private async void StartNonStreamingRequest(List<DialogueMessage> messages, Action<string> onComplete)
+        public void SendChat(List<DialogueMessage> messages, Action<string> onComplete)
+        {
+            if (string.IsNullOrEmpty(settings.apiKey))
+            {
+                OnError?.Invoke("API key is not set.");
+                return;
+            }
+
+            StartNonStreamingCoroutine(messages, onComplete);
+        }
+
+        private async void StartNonStreamingCoroutine(List<DialogueMessage> messages, Action<string> onComplete)
         {
             try
             {
                 string jsonBody = BuildRequestBody(messages, stream: false);
                 byte[] bodyRaw = Encoding.UTF8.GetBytes(jsonBody);
 
-                using (UnityWebRequest request = new UnityWebRequest(settings.apiUrl, "POST"))
+                using (var request = new UnityWebRequest(settings.apiUrl, "POST"))
                 {
+                    currentRequest = request;
                     request.uploadHandler = new UploadHandlerRaw(bodyRaw);
                     request.downloadHandler = new DownloadHandlerBuffer();
                     request.SetRequestHeader("Content-Type", "application/json");
@@ -225,16 +194,12 @@ namespace Junwoo.LLMNPCDialogue
 
                     if (request.result == UnityWebRequest.Result.Success)
                     {
-                        string responseText = request.downloadHandler.text;
-                        string content = ParseNonStreamingResponse(responseText);
+                        string content = ParseNonStreamingResponse(request.downloadHandler.text);
                         onComplete?.Invoke(content);
                     }
                     else
                     {
-                        string error = $"API Error: {request.responseCode} - {request.error}";
-                        if (!string.IsNullOrEmpty(request.downloadHandler.text))
-                            error += $"\n{request.downloadHandler.text}";
-                        OnError?.Invoke(error);
+                        OnError?.Invoke($"API Error ({request.responseCode}): {request.error}");
                     }
                 }
             }
@@ -242,145 +207,198 @@ namespace Junwoo.LLMNPCDialogue
             {
                 OnError?.Invoke($"Exception: {ex.Message}");
             }
+            finally
+            {
+                currentRequest = null;
+            }
         }
 
-        // ---- Helpers ----
+        public void Cancel()
+        {
+            if (cts != null)
+            {
+                cts.Cancel();
+                cts.Dispose();
+                cts = null;
+            }
+            if (currentRequest != null)
+            {
+                currentRequest.Abort();
+                currentRequest = null;
+            }
+        }
+
+        // ======================================================================
+        // JSON Building (Newtonsoft.Json)
+        // ======================================================================
 
         private string BuildRequestBody(List<DialogueMessage> messages, bool stream)
         {
-            var sb = new StringBuilder();
-            sb.Append("{\n");
-            sb.Append($"  \"model\": \"{settings.model}\",\n");
-            sb.Append($"  \"temperature\": {settings.temperature.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)},\n");
-            sb.Append($"  \"top_p\": {settings.topP.ToString("F1", System.Globalization.CultureInfo.InvariantCulture)},\n");
-            sb.Append($"  \"max_tokens\": {settings.maxTokens},\n");
-            sb.Append($"  \"stream\": {stream.ToString().ToLower()},\n");
-            sb.Append("  \"messages\": [\n");
-
-            for (int i = 0; i < messages.Count; i++)
+            var body = new Dictionary<string, object>
             {
-                var msg = messages[i];
-                sb.Append("    {\n");
-                sb.Append($"      \"role\": \"{EscapeJson(msg.role)}\",\n");
-                sb.Append($"      \"content\": \"{EscapeJson(msg.content)}\"\n");
-                sb.Append("    }");
-                if (i < messages.Count - 1) sb.Append(",");
-                sb.Append("\n");
+                ["model"] = settings.model,
+                ["temperature"] = settings.temperature,
+                ["max_tokens"] = settings.maxTokens,
+                ["stream"] = stream,
+                ["messages"] = BuildMessagesList(messages)
+            };
+
+            // Structured Output 설정
+            if (settings.useStructuredOutput && settings.responseFormat != null)
+            {
+                body["response_format"] = settings.responseFormat;
             }
 
-            sb.Append("  ]\n}");
-            return sb.ToString();
+            return JsonConvert.SerializeObject(body, JsonSettings);
         }
 
-        private void ProcessStreamData(string data, ref string fullResponse)
+        private List<Dictionary<string, object>> BuildMessagesList(List<DialogueMessage> messages)
         {
-            // SSE 형식: "data: {...}\n\n"
-            string[] lines = data.Split('\n');
-            foreach (string line in lines)
+            var list = new List<Dictionary<string, object>>();
+            foreach (var msg in messages)
             {
-                if (line.StartsWith("data: "))
+                var entry = new Dictionary<string, object>
                 {
-                    string jsonData = line.Substring(6).Trim();
+                    ["role"] = msg.role,
+                    ["content"] = msg.content
+                };
+                // 다중 NPC: 화자 정보를 content 앞에 추가
+                if (!string.IsNullOrEmpty(msg.speaker) && msg.role != "system")
+                {
+                    entry["content"] = $"[{msg.speaker}]: {msg.content}";
+                }
+                list.Add(entry);
+            }
+            return list;
+        }
 
-                    // [DONE] 신호
-                    if (jsonData == "[DONE]") continue;
+        // ======================================================================
+        // SSE Streaming Download Handler
+        // ======================================================================
 
-                    try
+        private class StreamingDownloadHandler : DownloadHandlerScript
+        {
+            private readonly Action<string> onData;
+            private readonly StringBuilder buffer = new StringBuilder();
+
+            public StreamingDownloadHandler(Action<string> onData) : base()
+            {
+                this.onData = onData;
+            }
+
+            protected override bool ReceiveData(byte[] data, int dataLength)
+            {
+                if (data == null || dataLength == 0) return false;
+
+                string chunk = Encoding.UTF8.GetString(data, 0, dataLength);
+                buffer.Append(chunk);
+
+                // SSE 데이터 라인 단위로 처리
+                string current = buffer.ToString();
+                int newlineIdx;
+
+                while ((newlineIdx = current.IndexOf('\n')) >= 0)
+                {
+                    string line = current.Substring(0, newlineIdx).Trim();
+                    current = current.Substring(newlineIdx + 1);
+
+                    if (line.StartsWith("data: "))
                     {
-                        // 간단한 JSON 파싱 (Newtonsoft 없이)
-                        string content = ExtractStreamContent(jsonData);
-                        if (!string.IsNullOrEmpty(content))
+                        string jsonData = line.Substring(6).Trim();
+                        if (jsonData == "[DONE]") continue;
+
+                        try
                         {
-                            fullResponse += content;
-                            OnStreamChunk?.Invoke(content);
+                            var delta = ParseStreamDelta(jsonData);
+                            if (!string.IsNullOrEmpty(delta))
+                            {
+                                onData?.Invoke(delta);
+                            }
                         }
+                        catch { /* skip malformed chunks */ }
                     }
-                    catch
+                }
+
+                buffer.Clear();
+                buffer.Append(current);
+                return true;
+            }
+        }
+
+        // ======================================================================
+        // SSE Event Handler
+        // ======================================================================
+
+        private string fullStreamBuffer = "";
+
+        private void OnSseData(string delta)
+        {
+            fullStreamBuffer += delta;
+            OnStreamChunk?.Invoke(delta);
+        }
+
+        private static string ParseStreamDelta(string json)
+        {
+            // Newtonsoft.Json으로 파싱
+            try
+            {
+                var obj = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+                if (obj == null) return null;
+
+                if (obj.TryGetValue("choices", out var choicesObj))
+                {
+                    var choices = JsonConvert.DeserializeObject<List<Dictionary<string, object>>>(choicesObj.ToString());
+                    if (choices != null && choices.Count > 0)
                     {
-                        // 파싱 에러 무시 (마지막 청크 등)
+                        var choice = choices[0];
+                        if (choice.TryGetValue("delta", out var deltaObj))
+                        {
+                            var delta = JsonConvert.DeserializeObject<Dictionary<string, object>>(deltaObj.ToString());
+                            if (delta != null && delta.TryGetValue("content", out var content))
+                            {
+                                return content?.ToString();
+                            }
+                        }
                     }
                 }
             }
+            catch { }
+            return null;
         }
 
-        private string ExtractStreamContent(string json)
-        {
-            // "choices":[{"delta":{"content":"Hello"}}] 패턴 추출
-            int choicesIdx = json.IndexOf("\"choices\"");
-            if (choicesIdx < 0) return null;
-
-            int deltaIdx = json.IndexOf("\"delta\"", choicesIdx);
-            if (deltaIdx < 0) return null;
-
-            int contentIdx = json.IndexOf("\"content\"", deltaIdx);
-            if (contentIdx < 0) return null;
-
-            int colonIdx = json.IndexOf(':', contentIdx + 9);
-            if (colonIdx < 0) return null;
-
-            int startQuote = json.IndexOf('"', colonIdx + 1);
-            if (startQuote < 0) return null;
-
-            int endQuote = startQuote + 1;
-            while (endQuote < json.Length)
-            {
-                if (json[endQuote] == '"' && (endQuote == 0 || json[endQuote - 1] != '\\'))
-                    break;
-                endQuote++;
-            }
-
-            if (endQuote >= json.Length) return null;
-
-            string content = json.Substring(startQuote + 1, endQuote - startQuote - 1);
-            // 이스케이프 문자 처리
-            content = content.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"").Replace("\\\\", "\\");
-            return content;
-        }
+        // ======================================================================
+        // Non-Streaming Response Parser
+        // ======================================================================
 
         private string ParseNonStreamingResponse(string json)
         {
-            // "choices":[{"message":{"content":"Hello"}}] 패턴 추출
             try
             {
-                int choicesIdx = json.IndexOf("\"choices\"");
-                if (choicesIdx < 0) return "[Parse Error]";
+                var obj = JsonConvert.DeserializeObject<Dictionary<string, object>>(json);
+                if (obj == null) return "[Parse Error]";
 
-                int messageIdx = json.IndexOf("\"message\"", choicesIdx);
-                if (messageIdx < 0) return "[Parse Error]";
-
-                int contentIdx = json.IndexOf("\"content\"", messageIdx);
-                if (contentIdx < 0) return "[Parse Error]";
-
-                int colonIdx = json.IndexOf(':', contentIdx + 9);
-                int startQuote = json.IndexOf('"', colonIdx + 1);
-                int endQuote = startQuote + 1;
-
-                while (endQuote < json.Length)
+                if (obj.TryGetValue("choices", out var choicesObj))
                 {
-                    if (json[endQuote] == '"' && (endQuote == 0 || json[endQuote - 1] != '\\'))
-                        break;
-                    endQuote++;
+                    var choices = JsonConvert.DeserializeObject<List<Dictionary<string, object>>>(choicesObj.ToString());
+                    if (choices != null && choices.Count > 0)
+                    {
+                        var choice = choices[0];
+                        if (choice.TryGetValue("message", out var msgObj))
+                        {
+                            var msg = JsonConvert.DeserializeObject<Dictionary<string, object>>(msgObj.ToString());
+                            if (msg != null && msg.TryGetValue("content", out var content))
+                            {
+                                return content?.ToString() ?? "[Empty Response]";
+                            }
+                        }
+                    }
                 }
-
-                if (endQuote >= json.Length) return "[Parse Error]";
-
-                string content = json.Substring(startQuote + 1, endQuote - startQuote - 1);
-                return content.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\\"", "\"").Replace("\\\\", "\\");
             }
-            catch
+            catch (Exception ex)
             {
-                return "[Parse Error]";
+                return $"[Parse Error: {ex.Message}]";
             }
-        }
-
-        private string EscapeJson(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return "";
-            return s.Replace("\\", "\\\\")
-                    .Replace("\"", "\\\"")
-                    .Replace("\n", "\\n")
-                    .Replace("\r", "\\r")
-                    .Replace("\t", "\\t");
+            return "[Parse Error]";
         }
     }
 }

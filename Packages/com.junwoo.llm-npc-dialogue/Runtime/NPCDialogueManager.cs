@@ -1,63 +1,62 @@
 using UnityEngine;
+using System;
 
 namespace Junwoo.LLMNPCDialogue
 {
     /// <summary>
     /// NPC 대화 시스템의 메인 매니저.
-    /// NPC GameObject에 attach하여 사용합니다.
-    /// NPCProfile과 LLMClient를 연결하고 대화 흐름을 제어합니다.
+    /// v2: 감정/애니메이션/음성 통합, 구조화 출력, 상태 머신.
     /// 
     /// 사용법:
-    /// 1. NPCProfile ScriptableObject 생성 (Create → LLM NPC Dialogue → NPC Profile)
-    /// 2. NPC GameObject에 NPCDialogueManager 컴포넌트 추가
-    /// 3. Inspector에서 NPC Profile 할당
-    /// 4. 런타임에 API 키 설정 (inspector 또는 코드에서)
-    /// 5. StartDialogue() 호출하여 대화 시작
+    /// 1. NPCProfile 생성 (Create → LLM NPC Dialogue → NPC Profile)
+    /// 2. NPC GameObject에 NPCDialogueManager 추가
+    /// 3. Inspector에서 NPC Profile, API Key 설정
+    /// 4. SendMessage() 호출하여 대화
     /// </summary>
     public class NPCDialogueManager : MonoBehaviour
     {
+        public enum DialogueState
+        {
+            Idle,
+            WaitingForResponse,
+            StreamingResponse,
+            Error
+        }
+
         [Header("NPC 설정")]
-        [Tooltip("NPC 프로필 (ScriptableObject)")]
         public NPCProfile npcProfile;
 
         [Header("API 설정")]
-        [Tooltip("OpenAI API 키 (inspector에서 설정 가능, 보안에 주의)")]
         public string apiKey;
-
-        [Tooltip("API 엔드포인트 URL (OpenAI 호환)")]
         public string apiEndpoint = "https://api.openai.com/v1/chat/completions";
 
-        [Header("디버그")]
-        [SerializeField]
-        private bool debugLogging = false;
+        [Header("컴포넌트 참조 (선택)")]
+        [Tooltip("NPC 음성 컨트롤러 (연결 시 TTS 자동 재생)")]
+        public NPCVoiceController voiceController;
 
-        // 런타임 컴포넌트
+        [Tooltip("NPC 감정 컨트롤러 (연결 시 표정/애니메이션 자동)")]
+        public NPCEmotionController emotionController;
+
+        [Header("디버그")]
+        [SerializeField] private bool debugLogging = false;
+
+        // 런타임
         private LLMClient llmClient;
         private ConversationHistory conversation;
+        private DialogueState state = DialogueState.Idle;
 
-        // 이벤트 (UI 바인딩용)
-        /// <summary>NPC가 응답을 생성하기 시작했을 때</summary>
-        public event System.Action OnResponseStarted;
+        // 이벤트
+        public event Action OnResponseStarted;
+        public event Action<string> OnResponseChunk;
+        public event Action<LLMNPCResponse> OnStructuredResponse;
+        public event Action<string> OnResponseComplete;
+        public event Action<string> OnError;
 
-        /// <summary>NPC 응답이 스트리밍 중일 때 (부분 텍스트)</summary>
-        public event System.Action<string> OnResponseChunk;
-
-        /// <summary>NPC 응답이 완료되었을 때</summary>
-        public event System.Action<string> OnResponseComplete;
-
-        /// <summary>에러 발생 시</summary>
-        public event System.Action<string> OnError;
-
-        /// <summary>NPC의 현재 대화 기록</summary>
+        // Properties
         public ConversationHistory Conversation => conversation;
-
-        /// <summary>LLM 클라이언트 (직접 설정 변경용)</summary>
         public LLMClient Client => llmClient;
-
-        /// <summary>대화 진행 중인지 여부</summary>
-        public bool IsBusy => llmClient != null && llmClient.IsBusy;
-
-        /// <summary>NPC 이름 (Profile에서 가져옴)</summary>
+        public bool IsBusy => state == DialogueState.WaitingForResponse || state == DialogueState.StreamingResponse;
+        public DialogueState State => state;
         public string NpcName => npcProfile ? npcProfile.npcName : "NPC";
 
         // ======================================================================
@@ -74,6 +73,7 @@ namespace Junwoo.LLMNPCDialogue
             if (npcProfile != null)
             {
                 InitializeConversation();
+                SyncComponentStates();
             }
         }
 
@@ -83,105 +83,138 @@ namespace Junwoo.LLMNPCDialogue
             {
                 llmClient.OnStreamChunk -= HandleStreamChunk;
                 llmClient.OnStreamComplete -= HandleStreamComplete;
-                llmClient.OnError -= HandleError;
+                llmClient.OnError -= HandleClientError;
                 llmClient.Cancel();
             }
         }
 
         // ======================================================================
-        // Public Methods
+        // Public API
         // ======================================================================
 
         /// <summary>
-        /// NPC와 대화를 시작합니다.
+        /// NPC에게 메시지를 보내고 응답을 받습니다.
         /// </summary>
-        public void StartDialogue()
-        {
-            if (npcProfile == null)
-            {
-                Debug.LogError("[NPCDialogueManager] NPC Profile이 설정되지 않았습니다.");
-                return;
-            }
-
-            InitializeConversation();
-            Log($"[{npcProfile.npcName}] 대화 시작");
-        }
-
-        /// <summary>
-        /// NPC에게 메시지를 보내고 응답을 받습니다 (스트리밍).
-        /// </summary>
-        /// <param name="message">플레이어의 메시지</param>
         public void SendMessage(string message)
         {
             if (string.IsNullOrWhiteSpace(message))
             {
-                LogWarning("빈 메시지는 전송할 수 없습니다.");
+                LogWarning("Empty message.");
                 return;
             }
 
-            if (llmClient == null)
+            if (IsBusy)
             {
-                InitializeComponents();
+                LogWarning("Already waiting for response.");
+                return;
             }
 
-            if (!ValidateConfiguration()) return;
+            if (llmClient == null) InitializeComponents();
+            if (!ValidateConfig()) return;
 
-            // 사용자 메시지 기록
-            conversation.AddUserMessage(message);
-            Log($"[{npcProfile.npcName}] 플레이어: {message}");
+            state = DialogueState.WaitingForResponse;
+            conversation.AddUserMessage(message, "player");
+            Log($"[{NpcName}] Player: {message}");
 
-            // API 요청
+            ConfigureStructuredOutputIfNeeded();
             OnResponseStarted?.Invoke();
+
             var apiMessages = conversation.GetApiMessages();
             llmClient.SendChatStreaming(apiMessages);
         }
 
         /// <summary>
-        /// API 키를 설정합니다 (PlayerPrefs, UI 입력 등).
+        /// NPC가 직접 대화를 시작합니다 (인사 등).
+        /// </summary>
+        public void InitiateDialogue(string openingLine = null)
+        {
+            if (!ValidateConfig()) return;
+
+            state = DialogueState.WaitingForResponse;
+            StartDialogue();
+
+            if (!string.IsNullOrEmpty(openingLine))
+            {
+                conversation.AddAssistantMessage(openingLine, NpcName);
+                OnResponseComplete?.Invoke(openingLine);
+                state = DialogueState.Idle;
+            }
+            else
+            {
+                // NPC가 먼저 말하게 system prompt에 지시
+                var apiMessages = conversation.GetApiMessages();
+                ConfigureStructuredOutputIfNeeded();
+                OnResponseStarted?.Invoke();
+                llmClient.SendChatStreaming(apiMessages);
+            }
+        }
+
+        /// <summary>
+        /// 대화를 시작합니다.
+        /// </summary>
+        public void StartDialogue()
+        {
+            if (npcProfile == null) return;
+            InitializeConversation();
+            SyncComponentStates();
+            Log($"[{NpcName}] Dialogue started.");
+        }
+
+        /// <summary>
+        /// API 키를 설정합니다.
         /// </summary>
         public void SetApiKey(string key)
         {
             apiKey = key;
-            if (llmClient != null)
-            {
-                llmClient.SetApiKey(key);
-            }
+            llmClient?.SetApiKey(key);
         }
 
         /// <summary>
-        /// 대화 기록을 초기화합니다 (NPC는 기억을 잃습니다).
-        /// </summary>
-        public void ResetConversation()
-        {
-            if (conversation != null)
-            {
-                conversation.Clear();
-                Log($"[{npcProfile.npcName}] 대화 기록 초기화됨");
-            }
-        }
-
-        /// <summary>
-        /// 현재 진행 중인 요청을 취소합니다.
-        /// </summary>
-        public void CancelResponse()
-        {
-            if (llmClient != null)
-            {
-                llmClient.Cancel();
-                Log($"[{npcProfile.npcName}] 응답 취소됨");
-            }
-        }
-
-        /// <summary>
-        /// 새로운 NPC 프로필을 런타임에 적용합니다.
+        /// NPC 프로필을 변경합니다 (런타임).
         /// </summary>
         public void SetProfile(NPCProfile profile)
         {
             if (profile == null) return;
-
             npcProfile = profile;
             InitializeConversation();
-            Log($"[{profile.npcName}] 프로필 적용됨");
+            SyncComponentStates();
+            Log($"[{profile.npcName}] Profile applied.");
+        }
+
+        /// <summary>
+        /// 대화 기록을 리셋합니다.
+        /// </summary>
+        public void ResetConversation()
+        {
+            conversation?.Clear();
+            state = DialogueState.Idle;
+            Log($"[{NpcName}] Conversation reset.");
+        }
+
+        /// <summary>
+        /// 현재 응답을 취소합니다.
+        /// </summary>
+        public void CancelResponse()
+        {
+            llmClient?.Cancel();
+            state = DialogueState.Idle;
+            Log($"[{NpcName}] Response cancelled.");
+        }
+
+        /// <summary>
+        /// 음성 컨트롤러를 런타임에 연결합니다.
+        /// </summary>
+        public void SetVoiceController(NPCVoiceController vc)
+        {
+            voiceController = vc;
+        }
+
+        /// <summary>
+        /// 감정 컨트롤러를 런타임에 연결합니다.
+        /// </summary>
+        public void SetEmotionController(NPCEmotionController ec)
+        {
+            emotionController = ec;
         }
 
         // ======================================================================
@@ -196,110 +229,217 @@ namespace Junwoo.LLMNPCDialogue
             {
                 apiUrl = apiEndpoint,
                 apiKey = apiKey,
-                model = npcProfile != null ? npcProfile.model : "gpt-4o-mini",
-                temperature = npcProfile != null ? npcProfile.temperature : 0.7f,
-                topP = npcProfile != null ? npcProfile.topP : 0.9f,
-                maxTokens = npcProfile != null ? npcProfile.maxTokens : 300
+                model = npcProfile?.model ?? "gpt-4o-mini",
+                temperature = npcProfile?.temperature ?? 0.7f,
+                topP = npcProfile?.topP ?? 0.9f,
+                maxTokens = npcProfile?.maxTokens ?? 300
             };
 
             llmClient = new LLMClient(settings);
             llmClient.OnStreamChunk += HandleStreamChunk;
             llmClient.OnStreamComplete += HandleStreamComplete;
-            llmClient.OnError += HandleError;
+            llmClient.OnError += HandleClientError;
         }
 
         private void InitializeConversation()
         {
             if (npcProfile == null) return;
 
-            int maxPairs = npcProfile.maxConversationPairs;
-
             if (conversation == null)
             {
-                conversation = new ConversationHistory(maxPairs);
+                conversation = new ConversationHistory(npcProfile.maxConversationPairs);
             }
             else
             {
-                // NPC가 기억하지 않는 옵션이면 초기화
                 if (!npcProfile.rememberAcrossConversations)
-                {
                     conversation.Clear();
-                }
-                conversation.SetMaxPairs(maxPairs);
+                conversation.SetMaxPairs(npcProfile.maxConversationPairs);
             }
 
             // System prompt 설정
-            if (!string.IsNullOrEmpty(npcProfile.systemPrompt))
+            string systemMessage = BuildSystemMessage();
+            if (!string.IsNullOrEmpty(systemMessage))
             {
-                string systemMessage = BuildSystemMessage();
                 conversation.SetSystemMessage(systemMessage);
             }
 
-            // API 설정 업데이트
+            // LLM 설정 동기화
             if (llmClient != null)
             {
-                var settings = llmClient.GetSettings();
-                settings.model = npcProfile.model;
-                settings.temperature = npcProfile.temperature;
-                settings.topP = npcProfile.topP;
-                settings.maxTokens = npcProfile.maxTokens;
-                settings.apiUrl = apiEndpoint;
-                settings.apiKey = apiKey;
+                var s = llmClient.GetSettings();
+                s.model = npcProfile.model;
+                s.temperature = npcProfile.temperature;
+                s.topP = npcProfile.topP;
+                s.maxTokens = npcProfile.maxTokens;
+                s.apiUrl = apiEndpoint;
+                s.apiKey = apiKey;
+                s.useStructuredOutput = npcProfile.useStructuredOutput;
             }
 
-            Log($"[{npcProfile.npcName}] 대화 초기화 완료 (System Prompt: {npcProfile.systemPrompt?.Length ?? 0}자)");
+            Log($"[{npcProfile.npcName}] Initialized (~{conversation.EstimatedTokenCount} tokens)");
+        }
+
+        private void SyncComponentStates()
+        {
+            if (npcProfile == null) return;
+
+            // VoiceController 동기화
+            if (voiceController != null)
+            {
+                voiceController.SetVoiceProfile(npcProfile.ttsVoice, npcProfile.ttsSpeed);
+            }
+
+            // EmotionController 동기화
+            if (emotionController != null)
+            {
+                emotionController.SetDefaultEmotion(npcProfile.defaultEmotion);
+            }
         }
 
         private string BuildSystemMessage()
         {
             if (npcProfile == null) return "";
 
-            // 기본 system prompt + NPC 정보 강화
-            return npcProfile.systemPrompt
+            string prompt = npcProfile.systemPrompt
                 .Replace("{npc_name}", npcProfile.npcName)
                 .Replace("{npc_description}", npcProfile.description);
+
+            // 구조화 출력 사용 시 형식 지침 추가
+            if (npcProfile.useStructuredOutput)
+            {
+                prompt += "\n\n" + ResponseParser.BuildStructuredOutputPrompt();
+            }
+
+            return prompt;
         }
 
-        private bool ValidateConfiguration()
+        private void ConfigureStructuredOutputIfNeeded()
+        {
+            if (llmClient == null || npcProfile == null) return;
+
+            var settings = llmClient.GetSettings();
+            settings.useStructuredOutput = npcProfile.useStructuredOutput;
+
+            if (npcProfile.useStructuredOutput && settings.responseFormat == null)
+            {
+                settings.responseFormat = new Dictionary<string, object>
+                {
+                    ["type"] = "json_schema",
+                    ["json_schema"] = new Dictionary<string, object>
+                    {
+                        ["name"] = "npc_response",
+                        ["strict"] = true,
+                        ["schema"] = new Dictionary<string, object>
+                        {
+                            ["type"] = "object",
+                            ["properties"] = new Dictionary<string, object>
+                            {
+                                ["speaker"] = new Dictionary<string, object> { ["type"] = "string" },
+                                ["target"] = new Dictionary<string, object>
+                                {
+                                    ["type"] = "string",
+                                    ["enum"] = new[] { "player", "all" }
+                                },
+                                ["dialogue"] = new Dictionary<string, object> { ["type"] = "string" },
+                                ["emotion"] = new Dictionary<string, object>
+                                {
+                                    ["type"] = "string",
+                                    ["enum"] = new[] { "neutral", "happy", "sad", "angry", "surprised", "confused", "excited", "thoughtful", "afraid", "suspicious" }
+                                },
+                                ["animation"] = new Dictionary<string, object>
+                                {
+                                    ["type"] = "string",
+                                    ["enum"] = new[] { "none", "wave", "point", "nod", "shake_head", "cross_arms", "bow", "laugh", "think" }
+                                },
+                                ["next_speaker"] = new Dictionary<string, object> { ["type"] = "string" },
+                                ["internal_thought"] = new Dictionary<string, object> { ["type"] = "string" }
+                            },
+                            ["required"] = new[] { "speaker", "target", "dialogue", "emotion", "animation" }
+                        }
+                    }
+                };
+            }
+        }
+
+        private bool ValidateConfig()
         {
             if (npcProfile == null)
             {
-                HandleError("NPC Profile이 설정되지 않았습니다.");
+                HandleError("NPC Profile is not set.");
                 return false;
             }
-
             if (string.IsNullOrEmpty(apiKey))
             {
-                HandleError("API 키가 설정되지 않았습니다.\nInspector에서 apiKey를 설정하거나 SetApiKey()를 호출하세요.");
+                HandleError("API Key is not set. Set apiKey in inspector or call SetApiKey().");
                 return false;
             }
-
             return true;
         }
 
+        // ======================================================================
+        // Event Handlers
+        // ======================================================================
+
         private void HandleStreamChunk(string chunk)
         {
+            state = DialogueState.StreamingResponse;
             OnResponseChunk?.Invoke(chunk);
 
-            // Conversation 기록 업데이트 (스트리밍)
+            // Conversation 기록 업데이트
             if (conversation != null)
             {
-                string currentFull = conversation.GetLastAssistantMessage() ?? "";
-                conversation.UpdateLastAssistantMessage(currentFull + chunk);
+                string current = conversation.GetLastAssistantMessage() ?? "";
+                conversation.UpdateLastAssistantMessage(current + chunk);
             }
         }
 
         private void HandleStreamComplete(string fullResponse)
         {
-            Log($"[{npcProfile?.npcName ?? "NPC"}] 응답 완료 ({fullResponse.Length}자)");
+            Log($"[{NpcName}] Response complete ({fullResponse.Length} chars)");
 
-            // 최종 응답 저장
+            // 구조화 응답 파싱
+            var parsed = ResponseParser.Parse(fullResponse, NpcName);
+
             if (npcProfile != null)
             {
-                npcProfile.lastResponse = fullResponse;
+                npcProfile.lastResponse = parsed.dialogue;
+                npcProfile.currentEmotion = parsed.GetEmotionType();
             }
 
-            OnResponseComplete?.Invoke(fullResponse);
+            // 대화 기록에 구조화 응답 저장
+            if (conversation != null)
+            {
+                conversation.UpdateLastAssistantMessage(parsed.dialogue, parsed.emotion, parsed.animation);
+            }
+
+            // 감정 표현
+            if (emotionController != null && npcProfile != null && npcProfile.enableEmotionExpression)
+            {
+                emotionController.SetEmotion(parsed.GetEmotionType(), 1f, parsed.dialogue.Length * 0.05f);
+            }
+
+            // 제스처 애니메이션
+            if (emotionController != null && npcProfile != null && npcProfile.enableGestures)
+            {
+                emotionController.PlayGesture(parsed.GetGestureType());
+            }
+
+            // TTS 음성 재생
+            if (voiceController != null && npcProfile != null && npcProfile.enableTTS)
+            {
+                voiceController.Speak(parsed.dialogue);
+            }
+
+            state = DialogueState.Idle;
+            OnStructuredResponse?.Invoke(parsed);
+            OnResponseComplete?.Invoke(parsed.dialogue);
+        }
+
+        private void HandleClientError(string error)
+        {
+            state = DialogueState.Error;
+            Log($"[{NpcName}] Error: {error}");
+            OnError?.Invoke(error);
         }
 
         private void HandleError(string error)
@@ -308,16 +448,14 @@ namespace Junwoo.LLMNPCDialogue
             OnError?.Invoke(error);
         }
 
-        private void Log(string message)
+        private void Log(string msg)
         {
-            if (debugLogging)
-                Debug.Log(message);
+            if (debugLogging) Debug.Log(msg);
         }
 
-        private void LogWarning(string message)
+        private void LogWarning(string msg)
         {
-            if (debugLogging)
-                Debug.LogWarning(message);
+            if (debugLogging) Debug.LogWarning(msg);
         }
     }
 }

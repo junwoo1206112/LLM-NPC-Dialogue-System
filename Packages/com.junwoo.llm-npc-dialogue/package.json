@@ -1,8 +1,8 @@
 {
   "name": "com.junwoo.llm-npc-dialogue",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "displayName": "LLM NPC Dialogue",
-  "description": "OpenAI API 기반 NPC 대화 시스템. Unity 게임에서 LLM과 자연어 대화하는 NPC를 쉽게 구현할 수 있습니다.",
+  "description": "OpenAI API 기반 Unity NPC 대화 시스템. v2: 다중 NPC 채팅, TTS 음성, 감정 표현, 구조화 출력 지원.",
   "unity": "2022.3",
   "unityRelease": "0f1",
   "documentationUrl": "https://github.com/junwoo1206112/LLM-NPC-Dialogue-System",
@@ -18,7 +18,11 @@
     "llm",
     "openai",
     "chatgpt",
-    "ai"
+    "ai",
+    "tts",
+    "emotion",
+    "multi-npc",
+    "group-chat"
   ],
   "author": {
     "name": "Junwoo Kim",

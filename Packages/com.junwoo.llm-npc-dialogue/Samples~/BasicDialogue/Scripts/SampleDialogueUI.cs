@@ -7,63 +7,65 @@ using System.Collections.Generic;
 namespace Junwoo.LLMNPCDialogue.Samples
 {
     /// <summary>
-    /// 기본 NPC 대화 UI 샘플.
-    /// UGUI + TextMeshPro 기반의 채팅 UI를 제공합니다.
-    /// 
-    /// 사용법:
-    /// 1. Hierarchy에 UI/Canvas 생성
-    /// 2. 이 스크립트를 Canvas에 추가
-    /// 3. Inspector에서 각 UI 요소 연결
-    /// 4. NPC 프리팹이나 씬에 NPCDialogueManager 연결
-    /// 5. 실행!
+    /// 기본 NPC 대화 UI 샘플 (v2).
+    /// UGUI + TextMeshPro 기반 채팅 UI.
+    /// 구조화 응답, 감정 표시, TTS, 다중 NPC 지원.
     /// </summary>
     public class SampleDialogueUI : MonoBehaviour
     {
         [Header("NPC 연결")]
-        [Tooltip("대화할 NPC 매니저")]
+        [Tooltip("대화할 NPC 매니저 (단일 NPC 모드)")]
         public NPCDialogueManager npcManager;
 
+        [Tooltip("그룹 채팅 디렉터 (다중 NPC 모드)")]
+        public GroupChatDirector groupDirector;
+
         [Header("UI 요소")]
-        [Tooltip("NPC 이름 표시 텍스트")]
         public TMP_Text npcNameText;
-
-        [Tooltip("대화 내용이 표시될 ScrollView의 Content")]
         public RectTransform dialogueContent;
-
-        [Tooltip("메시지 프리팹 (플레이어 말풍선)")]
         public GameObject playerMessagePrefab;
-
-        [Tooltip("메시지 프리팹 (NPC 말풍선)")]
         public GameObject npcMessagePrefab;
-
-        [Tooltip("NPC가 입력 중일 때 표시할 인디케이터")]
+        public GameObject systemMessagePrefab;
         public GameObject typingIndicator;
-
-        [Tooltip("입력 필드")]
         public TMP_InputField inputField;
-
-        [Tooltip("전송 버튼")]
         public Button sendButton;
 
-        [Header("설정")]
-        [Tooltip("새 메시지 추가 시 자동 스크롤")]
-        public bool autoScroll = true;
+        [Header("감정 표시")]
+        [Tooltip("NPC 프로필 설정에서 감정 아이콘 표시")]
+        public bool showEmotionIcons = true;
+        public TMP_Text emotionDisplayText;
 
-        [Tooltip("최대 메시지 수 (초과 시 위에서부터 삭제)")]
+        [Header("설정")]
+        public bool autoScroll = true;
         public int maxMessages = 50;
 
         [Header("API 키 입력")]
-        [Tooltip("런타임 API 키 입력 필드 (선택사항)")]
         public TMP_InputField apiKeyInput;
-
-        [Tooltip("API 키 설정 버튼 (선택사항)")]
         public Button setApiKeyButton;
 
-        // 메시지 오브젝트 풀
+        // 런타임
         private Queue<GameObject> messagePool = new Queue<GameObject>();
-
-        // 스크롤뷰
         private ScrollRect scrollRect;
+        private bool isGroupMode = false;
+
+        // 감정 아이콘 매핑
+        private static readonly Dictionary<EmotionType, string> EmotionIcons = new Dictionary<EmotionType, string>
+        {
+            { EmotionType.Neutral, "🗿" },
+            { EmotionType.Happy, "😊" },
+            { EmotionType.Sad, "😢" },
+            { EmotionType.Angry, "😠" },
+            { EmotionType.Surprised, "😲" },
+            { EmotionType.Afraid, "😨" },
+            { EmotionType.Confused, "😕" },
+            { EmotionType.Thoughtful, "🤔" },
+            { EmotionType.Suspicious, "😒" },
+            { EmotionType.Excited, "🤩" },
+            { EmotionType.Bored, "😐" },
+            { EmotionType.Flirty, "😏" },
+            { EmotionType.Sarcastic, "🙄" },
+            { EmotionType.Disgusted, "🤢" }
+        };
 
         // ======================================================================
         // Unity Messages
@@ -84,10 +86,16 @@ namespace Junwoo.LLMNPCDialogue.Samples
         {
             if (npcManager != null)
             {
-                npcManager.OnResponseStarted -= OnNPCResponseStarted;
-                npcManager.OnResponseChunk -= OnNPCResponseChunk;
-                npcManager.OnResponseComplete -= OnNPCResponseComplete;
-                npcManager.OnError -= OnNPCEror;
+                npcManager.OnResponseStarted -= OnResponseStarted;
+                npcManager.OnResponseChunk -= OnResponseChunk;
+                npcManager.OnStructuredResponse -= OnStructuredResponse;
+                npcManager.OnResponseComplete -= OnResponseComplete;
+                npcManager.OnError -= OnError;
+            }
+            if (groupDirector != null)
+            {
+                groupDirector.OnNPCSpeaks -= OnGroupNPCSpeaks;
+                groupDirector.OnGroupDialogueUpdate -= OnGroupDialogueUpdate;
             }
         }
 
@@ -97,62 +105,71 @@ namespace Junwoo.LLMNPCDialogue.Samples
 
         private void InitializeUI()
         {
-            // ScrollRect 찾기
             if (dialogueContent != null)
-            {
                 scrollRect = dialogueContent.GetComponentInParent<ScrollRect>();
-            }
 
-            // 버튼 이벤트
             if (sendButton != null)
-            {
                 sendButton.onClick.AddListener(OnSendClicked);
-            }
 
-            // 입력 필드 이벤트 (Enter 키)
             if (inputField != null)
             {
                 inputField.onSubmit.AddListener((text) => OnSendClicked());
-                inputField.onSelect.AddListener((text) => { });
             }
 
-            // 타이핑 인디케이터 숨김
             if (typingIndicator != null)
-            {
                 typingIndicator.SetActive(false);
-            }
 
-            // 입력 비활성화 (API 키 설정 전까지)
             SetInputEnabled(false);
         }
 
         private void InitializeNPC()
         {
-            if (npcManager == null) return;
+            isGroupMode = groupDirector != null && groupDirector.npcAgents.Count > 0;
 
-            // NPC 이벤트 구독
-            npcManager.OnResponseStarted += OnNPCResponseStarted;
-            npcManager.OnResponseChunk += OnNPCResponseChunk;
-            npcManager.OnResponseComplete += OnNPCResponseComplete;
-            npcManager.OnError += OnNPCEror;
-
-            // NPC 이름 표시
-            if (npcNameText != null)
+            if (isGroupMode)
             {
-                npcNameText.text = npcManager.NpcName;
+                // Group mode
+                groupDirector.OnNPCSpeaks += OnGroupNPCSpeaks;
+                groupDirector.OnGroupDialogueUpdate += OnGroupDialogueUpdate;
+
+                if (npcNameText != null)
+                    npcNameText.text = "Group Chat";
+
+                AddSystemMessage("🎭 그룹 채팅에 오신 것을 환영합니다!");
+
+                // NPC 목록 표시
+                string npcList = "참여 NPC: ";
+                foreach (var agent in groupDirector.GetAgents())
+                {
+                    if (agent.profile != null)
+                        npcList += $"[{agent.profile.npcName}] ";
+                }
+                AddSystemMessage(npcList);
+
+                bool hasKey = groupDirector.npcAgents.Count > 0 &&
+                    !string.IsNullOrEmpty(groupDirector.npcAgents[0].manager?.apiKey);
+                SetInputEnabled(hasKey);
             }
-
-            // API 키가 이미 설정되어 있는지 확인
-            bool hasKey = !string.IsNullOrEmpty(npcManager.apiKey);
-            SetInputEnabled(hasKey);
-
-            if (!hasKey && apiKeyInput != null)
+            else if (npcManager != null)
             {
-                apiKeyInput.Select();
-            }
+                // Single NPC mode
+                npcManager.OnResponseStarted += OnResponseStarted;
+                npcManager.OnResponseChunk += OnResponseChunk;
+                npcManager.OnStructuredResponse += OnStructuredResponse;
+                npcManager.OnResponseComplete += OnResponseComplete;
+                npcManager.OnError += OnError;
 
-            // 시작 메시지
-            AddSystemMessage($"{npcManager.NpcName}과(와) 대화를 시작합니다.");
+                if (npcNameText != null)
+                    npcNameText.text = npcManager.NpcName;
+
+                AddSystemMessage($"{npcManager.NpcName}과(와) 대화를 시작합니다.");
+
+                bool hasKey = !string.IsNullOrEmpty(npcManager.apiKey);
+                SetInputEnabled(hasKey);
+
+                if (!hasKey && apiKeyInput != null)
+                    apiKeyInput.Select();
+            }
         }
 
         // ======================================================================
@@ -162,92 +179,126 @@ namespace Junwoo.LLMNPCDialogue.Samples
         private void OnSendClicked()
         {
             if (inputField == null) return;
-
             string message = inputField.text.Trim();
             if (string.IsNullOrEmpty(message)) return;
 
-            if (npcManager == null || npcManager.IsBusy) return;
+            if (isGroupMode)
+            {
+                if (groupDirector == null) return;
+                AddPlayerMessage(message);
+                inputField.text = "";
+                inputField.ActivateInputField();
 
-            // 플레이어 메시지 표시
-            AddPlayerMessage(message);
+                SetInputEnabled(false);
+                groupDirector.SendPlayerMessage(message);
 
-            // 입력 필드 초기화
-            inputField.text = "";
-            inputField.ActivateInputField();
-
-            // NPC 응답 요청
-            npcManager.SendMessage(message);
+                // 타이핑 인디케이터 표시
+                if (typingIndicator != null)
+                    typingIndicator.SetActive(true);
+            }
+            else if (npcManager != null && !npcManager.IsBusy)
+            {
+                AddPlayerMessage(message);
+                inputField.text = "";
+                inputField.ActivateInputField();
+                npcManager.SendMessage(message);
+            }
         }
 
-        private void OnNPCResponseStarted()
+        private void OnResponseStarted()
         {
-            // 타이핑 인디케이터 표시
             if (typingIndicator != null)
-            {
                 typingIndicator.SetActive(true);
-            }
-
-            // 입력 비활성화
             SetInputEnabled(false);
         }
 
-        private void OnNPCResponseChunk(string chunk)
+        private void OnResponseChunk(string chunk)
         {
-            // 마지막 NPC 메시지 업데이트 (스트리밍)
             UpdateLastNPCMessage();
         }
 
-        private void OnNPCResponseComplete(string fullResponse)
+        private void OnStructuredResponse(LLMNPCResponse response)
         {
-            // 타이핑 인디케이터 숨김
-            if (typingIndicator != null)
+            if (response == null) return;
+
+            // 감정 표시
+            if (showEmotionIcons && emotionDisplayText != null)
             {
-                typingIndicator.SetActive(false);
-            }
-
-            // NPC 메시지 최종 업데이트
-            AddNPCMessage(fullResponse);
-
-            // 입력 활성화
-            SetInputEnabled(true);
-
-            if (inputField != null)
-            {
-                inputField.ActivateInputField();
+                string icon = EmotionIcons.TryGetValue(response.GetEmotionType(), out var e) ? e : "🗿";
+                emotionDisplayText.text = $"{icon} {response.emotion}";
             }
         }
 
-        private void OnNPCEror(string error)
+        private void OnResponseComplete(string fullResponse)
         {
             if (typingIndicator != null)
-            {
                 typingIndicator.SetActive(false);
-            }
+
+            AddNPCMessage(fullResponse, npcManager?.NpcName ?? "NPC", npcManager?.npcProfile?.nameColor ?? Color.white);
+            SetInputEnabled(true);
+
+            if (inputField != null)
+                inputField.ActivateInputField();
+        }
+
+        private void OnError(string error)
+        {
+            if (typingIndicator != null)
+                typingIndicator.SetActive(false);
 
             AddSystemMessage($"⚠️ {error}");
             SetInputEnabled(true);
         }
 
+        // Group chat handlers
+        private void OnGroupNPCSpeaks(NPCAgent agent, LLMNPCResponse response)
+        {
+            if (typingIndicator != null)
+                typingIndicator.SetActive(false);
+
+            Color nameColor = agent.profile?.nameColor ?? Color.white;
+            string emotionStr = showEmotionIcons && response != null
+                ? $" {EmotionIcons.GetValueOrDefault(response.GetEmotionType(), "")}"
+                : "";
+
+            AddNPCMessage(response?.dialogue ?? "...", agent.profile?.npcName ?? "NPC", nameColor, emotionStr);
+            SetInputEnabled(true);
+        }
+
+        private void OnGroupDialogueUpdate(string raw)
+        {
+            // Optional: raw log display
+        }
+
         private void OnSetApiKeyClicked()
         {
-            if (apiKeyInput != null && npcManager != null)
-            {
-                string key = apiKeyInput.text.Trim();
-                if (!string.IsNullOrEmpty(key))
-                {
-                    npcManager.SetApiKey(key);
-                    SetInputEnabled(true);
-                    AddSystemMessage("✅ API 키가 설정되었습니다. 대화를 시작하세요!");
-                    apiKeyInput.text = "";
+            if (apiKeyInput == null) return;
+            string key = apiKeyInput.text.Trim();
+            if (string.IsNullOrEmpty(key)) return;
 
-                    // API 키 입력 UI 숨기기
-                    if (apiKeyInput.gameObject.activeSelf)
-                    {
-                        apiKeyInput.gameObject.SetActive(false);
-                        if (setApiKeyButton != null)
-                            setApiKeyButton.gameObject.SetActive(false);
-                    }
+            if (isGroupMode && groupDirector != null)
+            {
+                groupDirector.apiKey = key;
+                foreach (var agent in groupDirector.GetAgents())
+                {
+                    agent.manager?.SetApiKey(key);
                 }
+                AddSystemMessage("✅ API 키가 설정되었습니다 (그룹 채팅)");
+            }
+            else if (npcManager != null)
+            {
+                npcManager.SetApiKey(key);
+                AddSystemMessage("✅ API 키가 설정되었습니다");
+            }
+
+            SetInputEnabled(true);
+            apiKeyInput.text = "";
+
+            if (apiKeyInput.gameObject.activeSelf)
+            {
+                apiKeyInput.gameObject.SetActive(false);
+                if (setApiKeyButton != null)
+                    setApiKeyButton.gameObject.SetActive(false);
             }
         }
 
@@ -261,30 +312,26 @@ namespace Junwoo.LLMNPCDialogue.Samples
 
             var msgObj = CreateMessage(playerMessagePrefab);
             var textComp = msgObj.GetComponentInChildren<TMP_Text>();
-            if (textComp != null)
-            {
-                textComp.text = text;
-            }
+            if (textComp != null) textComp.text = text;
 
             TrimMessages();
             ScrollToBottom();
         }
 
-        private void AddNPCMessage(string text)
+        private void AddNPCMessage(string text, string speakerName, Color nameColor, string emotionIcon = "")
         {
             if (npcMessagePrefab == null || dialogueContent == null) return;
 
             var msgObj = CreateMessage(npcMessagePrefab);
 
-            // NPC 이름 설정
+            // 이름 설정
             var nameTexts = msgObj.GetComponentsInChildren<TMP_Text>();
             foreach (var t in nameTexts)
             {
                 if (t.gameObject.name.Contains("Name") || t.gameObject.name.Contains("name"))
                 {
-                    t.text = npcManager != null ? npcManager.NpcName : "NPC";
-                    if (npcManager != null && npcManager.npcProfile != null)
-                        t.color = npcManager.npcProfile.nameColor;
+                    t.text = $"{emotionIcon} {speakerName}";
+                    t.color = nameColor;
                 }
             }
 
@@ -301,9 +348,8 @@ namespace Junwoo.LLMNPCDialogue.Samples
 
         private void UpdateLastNPCMessage()
         {
-            if (dialogueContent == null) return;
+            if (dialogueContent == null || npcManager == null) return;
 
-            // 마지막 NPC 메시지 업데이트
             string currentText = npcManager.Conversation?.GetLastAssistantMessage();
             if (string.IsNullOrEmpty(currentText)) return;
 
@@ -313,19 +359,23 @@ namespace Junwoo.LLMNPCDialogue.Samples
                 if (child == null) continue;
 
                 var textComp = child.GetComponentInChildren<TMP_Text>();
-                if (textComp != null && !textComp.text.StartsWith("You:"))
+                if (textComp != null && child.gameObject != playerMessagePrefab)
                 {
-                    textComp.text = currentText + "▌"; // 커서 효과
-                    return;
+                    if (!textComp.text.Contains("You:") && !textComp.text.StartsWith("⚠"))
+                    {
+                        textComp.text = currentText + "▌";
+                        return;
+                    }
                 }
             }
         }
 
         private void AddSystemMessage(string text)
         {
-            if (npcMessagePrefab == null || dialogueContent == null) return;
+            GameObject prefab = systemMessagePrefab != null ? systemMessagePrefab : npcMessagePrefab;
+            if (prefab == null || dialogueContent == null) return;
 
-            var msgObj = CreateMessage(npcMessagePrefab);
+            var msgObj = CreateMessage(prefab);
             var textComp = msgObj.GetComponentInChildren<TMP_Text>();
             if (textComp != null)
             {
@@ -350,8 +400,7 @@ namespace Junwoo.LLMNPCDialogue.Samples
             while (messagePool.Count > maxMessages)
             {
                 var old = messagePool.Dequeue();
-                if (old != null)
-                    Destroy(old);
+                if (old != null) Destroy(old);
             }
         }
 
@@ -359,25 +408,21 @@ namespace Junwoo.LLMNPCDialogue.Samples
         {
             if (autoScroll && scrollRect != null)
             {
-                StartCoroutine(ScrollToBottomCoroutine());
+                StartCoroutine(ScrollCoroutine());
             }
         }
 
-        private IEnumerator ScrollToBottomCoroutine()
+        private IEnumerator ScrollCoroutine()
         {
             yield return new WaitForEndOfFrame();
             if (scrollRect != null)
-            {
                 scrollRect.verticalNormalizedPosition = 0f;
-            }
         }
 
         private void SetInputEnabled(bool enabled)
         {
-            if (inputField != null)
-                inputField.interactable = enabled;
-            if (sendButton != null)
-                sendButton.interactable = enabled;
+            if (inputField != null) inputField.interactable = enabled;
+            if (sendButton != null) sendButton.interactable = enabled;
         }
     }
 }

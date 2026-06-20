@@ -5,9 +5,11 @@ using UnityEngine;
 namespace Junwoo.LLMNPCDialogue
 {
     /// <summary>
-    /// 메인 스레드에서 작업을 실행할 수 있게 해주는 디스패처.
-    /// UnityWebRequest는 메인 스레드에서 호출되어야 하므로 필요합니다.
+    /// [DEPRECATED] 메인 스레드 디스패처.
+    /// v2에서는 LLMClient가 내부적으로 코루틴을 사용하므로 더 이상 필요하지 않습니다.
+    /// 이전 버전과의 호환성을 위해 유지됩니다.
     /// </summary>
+    [Obsolete("LLMClient v2는 코루틴 기반으로 동작하여 더 이상 UnityMainThreadDispatcher가 필요하지 않습니다.")]
     public class UnityMainThreadDispatcher : MonoBehaviour
     {
         private static UnityMainThreadDispatcher _instance;
@@ -16,9 +18,6 @@ namespace Junwoo.LLMNPCDialogue
 
         private readonly Queue<Action> _actions = new Queue<Action>();
 
-        /// <summary>
-        /// 싱글톤 인스턴스를 반환합니다. 없으면 자동 생성합니다.
-        /// </summary>
         public static UnityMainThreadDispatcher Instance
         {
             get
@@ -58,15 +57,10 @@ namespace Junwoo.LLMNPCDialogue
             }
         }
 
-        /// <summary>
-        /// 메인 스레드에서 액션을 실행합니다.
-        /// 이미 메인 스레드라면 즉시 실행합니다.
-        /// </summary>
         public static void RunOnMainThread(Action action)
         {
             if (action == null) return;
 
-            // 이미 메인 스레드인지 확인 (간단한 체크)
             if (_instance != null && _initialized)
             {
                 lock (Lock)
@@ -76,7 +70,6 @@ namespace Junwoo.LLMNPCDialogue
             }
             else
             {
-                // 디스패처가 준비되지 않은 경우 강제 생성
                 Instance.RunOnMainThreadInternal(action);
             }
         }

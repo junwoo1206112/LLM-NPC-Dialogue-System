@@ -1,4 +1,4 @@
 {
     "displayName": "Basic Dialogue",
-    "description": "기본 NPC 대화 UI 샘플. Canvas 기반 채팅 UI와 함께 NPC 설정 예제를 제공합니다."
+    "description": "기본 NPC 대화 UI 샘플. Canvas 기반 채팅 UI, 다중 NPC, TTS, 감정 표현을 지원합니다."
 }
