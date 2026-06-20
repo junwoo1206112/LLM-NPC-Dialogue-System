@@ -358,14 +358,15 @@ namespace Junwoo.LLMNPCDialogue.Samples
                 var child = dialogueContent.GetChild(i);
                 if (child == null) continue;
 
+                // ▼ ISSUE #10 FIX: playerMessagePrefab 인스턴스는 이름으로 식별
+                bool isPlayerMessage = child.name.StartsWith("PlayerMsg") ||
+                    child.name.Contains("Player");
+
                 var textComp = child.GetComponentInChildren<TMP_Text>();
-                if (textComp != null && child.gameObject != playerMessagePrefab)
+                if (textComp != null && !isPlayerMessage)
                 {
-                    if (!textComp.text.Contains("You:") && !textComp.text.StartsWith("⚠"))
-                    {
-                        textComp.text = currentText + "▌";
-                        return;
-                    }
+                    textComp.text = currentText + "▌";
+                    return;
                 }
             }
         }

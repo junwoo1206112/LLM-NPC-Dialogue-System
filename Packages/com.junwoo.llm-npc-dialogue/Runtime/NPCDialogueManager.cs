@@ -116,6 +116,9 @@ namespace Junwoo.LLMNPCDialogue
             conversation.AddUserMessage(message, "player");
             Log($"[{NpcName}] Player: {message}");
 
+            // ▼ BUG #2 FIX: 빈 assistant 메시지를 미리 추가하여 스트리밍 청크가 유실되지 않도록 함
+            conversation.AddAssistantMessage("", NpcName, "neutral", "none");
+
             ConfigureStructuredOutputIfNeeded();
             OnResponseStarted?.Invoke();
 
@@ -142,6 +145,8 @@ namespace Junwoo.LLMNPCDialogue
             else
             {
                 // NPC가 먼저 말하게 system prompt에 지시
+                // ▼ BUG #2 FIX: 빈 assistant 메시지 플레이스홀더
+                conversation.AddAssistantMessage("", NpcName, "neutral", "none");
                 var apiMessages = conversation.GetApiMessages();
                 ConfigureStructuredOutputIfNeeded();
                 OnResponseStarted?.Invoke();

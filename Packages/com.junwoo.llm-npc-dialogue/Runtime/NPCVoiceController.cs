@@ -39,6 +39,8 @@ namespace Junwoo.LLMNPCDialogue
         private System.Collections.Generic.Queue<string> speakQueue =
             new System.Collections.Generic.Queue<string>();
         private bool isSpeaking = false;
+        // ▼ ISSUE #8 FIX: 마지막 재생된 AudioClip 참조 (재생 완료 후 Destroy)
+        private AudioClip _lastPlayedClip;
 
         // ======================================================================
         // Unity Messages
@@ -52,10 +54,16 @@ namespace Junwoo.LLMNPCDialogue
 
         private void Update()
         {
-            // 재생 완료 시 다음 대기열 처리
-            if (isSpeaking && !audioSource.isPlaying)
+            // ▼ ISSUE #11 FIX: null AudioSource 체크
+            if (isSpeaking && audioSource != null && !audioSource.isPlaying)
             {
                 isSpeaking = false;
+                // 재생이 끝난 clip 언로드 (ISSUE #8)
+                if (_lastPlayedClip != null)
+                {
+                    Destroy(_lastPlayedClip);
+                    _lastPlayedClip = null;
+                }
                 PlayNextInQueue();
             }
         }
@@ -188,6 +196,13 @@ namespace Junwoo.LLMNPCDialogue
                     var clip = UnityEngine.Networking.DownloadHandlerAudioClip.GetContent(request);
                     if (clip != null && audioSource != null)
                     {
+                        // ▼ ISSUE #8 FIX: 이전 clip 정리 후 새 clip 참조 저장
+                        if (_lastPlayedClip != null)
+                        {
+                            Destroy(_lastPlayedClip);
+                            _lastPlayedClip = null;
+                        }
+                        _lastPlayedClip = clip;
                         audioSource.PlayOneShot(clip);
                         Log($"TTS: {text.Length} chars → {clip.length:F1}s audio");
                     }

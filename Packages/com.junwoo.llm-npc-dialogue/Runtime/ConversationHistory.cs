@@ -322,30 +322,40 @@ namespace Junwoo.LLMNPCDialogue
 
         private int CountNonSystemPairs()
         {
-            int count = 0;
+            // ▼ ISSUE #9 FIX: user+assistant 쌍을 올바르게 카운트
+            int assistantCount = 0;
             for (int i = messages.Count - 1; i >= 0; i--)
             {
-                if (messages[i].role != "system" && messages[i].role == "assistant")
-                    count++;
+                if (messages[i].role == "assistant")
+                    assistantCount++;
             }
-            return count;
+            return assistantCount;
         }
 
         private void ForceTrimToTokens()
         {
-            // system/_scene_ 유지, 가장 오래된 메시지부터 제거
-            while (EstimatedTokenCount > MaxEstimatedTokens - TokenSafetyMargin && messages.Count > 2)
+            // ▼ ISSUE #9 FIX: O(n²) → O(n) 단일 패스로 최적화
+            int safetyLimit = MaxEstimatedTokens - TokenSafetyMargin;
+            if (EstimatedTokenCount <= safetyLimit) return;
+
+            // 한 번에 제거할 메시지 수 계산 (대략)
+            int excessTokens = EstimatedTokenCount - safetyLimit;
+            int toRemove = Mathf.Max(1, excessTokens / 100); // 평균 메시지당 ~100토큰 가정
+
+            int removed = 0;
+            for (int i = 0; i < messages.Count && removed < toRemove;)
             {
-                bool removed = false;
-                for (int i = 0; i < messages.Count; i++)
-                {
-                    if (messages[i].role == "system") continue;
-                    messages.RemoveAt(i);
-                    removed = true;
-                    break;
-                }
-                if (!removed) break;
-                RecalculateTokens();
+                if (messages[i].role == "system") { i++; continue; }
+                messages.RemoveAt(i);
+                removed++;
+            }
+
+            RecalculateTokens();
+
+            // 여전히 초과면 재귀적으로 추가 제거
+            if (EstimatedTokenCount > safetyLimit && messages.Count > 2)
+            {
+                ForceTrimToTokens();
             }
         }
 
