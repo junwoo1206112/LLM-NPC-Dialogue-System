@@ -1,160 +1,62 @@
-# LLM NPC Dialogue System 🤖💬 v2.0
+# LLM NPC Dialogue System
 
-> OpenAI API 기반 Unity NPC 대화 시스템 — 이제 다중 NPC 채팅, TTS 음성, 감정 표현까지!
+Unity 게임에서 사용할 수 있는 LLM 기반 NPC 대화 시스템 패키지입니다.
+NPC별 프로필, 대화 기록, 스트리밍 응답, 구조화된 JSON 응답, 감정 표현, TTS, 다중 NPC 대화 흐름을 하나의 Unity 패키지 구조로 정리했습니다.
 
-![Unity Version](https://img.shields.io/badge/Unity-2022.3%2B-blueviolet)
-![License](https://img.shields.io/badge/license-MIT-green)
-![Version](https://img.shields.io/badge/version-2.0.0-success)
+## 포트폴리오 핵심
 
----
+- Unity Package 형태의 게임 AI 시스템
+- NPC별 `ScriptableObject` 프로필 관리
+- OpenAI Chat API 기반 스트리밍 대화
+- Structured Output 기반 감정/애니메이션 정보 파싱
+- 다중 NPC 그룹 채팅 디렉터
+- TTS 음성 출력과 Blend Shape 기반 감정 표현 확장
+- 샘플 UGUI 대화 UI 포함
 
-## ✨ Features
+## 주요 구현
 
-| 기능 | v1 | v2 |
-|------|:--:|:--:|
-| **🧠 LLM 기반 NPC 대화** | ✅ | ✅ |
-| **⚡ SSE 스트리밍** | ⚠️ Poll 기반 | ✅ DownloadHandlerScript |
-| **🔧 Newtonsoft.Json** | ❌ 수동 문자열 | ✅ |
-| **🎭 NPC 프로필 (ScriptableObject)** | ✅ 기본 | ✅ + 음성/감정 설정 |
-| **📋 구조화 출력 (Structured Outputs)** | ❌ | ✅ JSON Schema |
-| **👥 다중 NPC 그룹 채팅** | ❌ | ✅ GroupChatDirector |
-| **🔊 TTS 음성 출력** | ❌ | ✅ OpenAI TTS |
-| **🎭 감정 표현 (Blend Shape)** | ❌ | ✅ NPCEmotionController |
-| **🕺 제스처 애니메이션** | ❌ | ✅ Mecanim 연동 |
-| **🏗️ 코루틴 기반** | ❌ async void | ✅ Coroutines |
+| 영역 | 구현 내용 |
+|---|---|
+| Dialogue | `NPCDialogueManager`, 대화 상태머신, 응답 이벤트 |
+| LLM Client | OpenAI API 요청, 스트리밍 응답 처리 |
+| Profile | NPC 이름, 성격, 시스템 프롬프트, 모델 파라미터 관리 |
+| Memory | 대화 기록 저장과 최대 대화 쌍 제한 |
+| Group Chat | 여러 NPC가 순차적으로 응답하는 대화 디렉터 |
+| Expression | 감정 타입, 제스처, Blend Shape/Animator 연동 |
+| Voice | OpenAI TTS 기반 NPC 음성 출력 |
 
----
+## 설치 방법
 
-## 🚀 설치
+Unity Package Manager에서 `Add package from git URL`을 선택한 뒤 아래 주소를 입력합니다.
 
-**Unity Package Manager → Add package from git URL:**
-```
+```text
 https://github.com/junwoo1206112/LLM-NPC-Dialogue-System.git?path=Packages/com.junwoo.llm-npc-dialogue
 ```
 
-의존성: `Newtonsoft.Json` (자동 포함), `TextMeshPro` (자동 포함)
+## 빠른 시작
 
----
+1. Unity 2022.3 이상 프로젝트를 엽니다.
+2. Package Manager로 패키지를 설치합니다.
+3. `Create > LLM NPC Dialogue > NPC Profile`에서 NPC 프로필을 만듭니다.
+4. NPC GameObject에 `NPCDialogueManager`를 추가합니다.
+5. Inspector에서 NPC Profile과 API Key를 연결합니다.
+6. 샘플 UI 또는 직접 만든 UI에서 `SendMessage()`를 호출합니다.
 
-## 🎮 빠른 시작
+## 대표 코드
 
-### 단일 NPC
+- `Packages/com.junwoo.llm-npc-dialogue/Runtime/NPCDialogueManager.cs`
+  NPC 대화 상태, 이벤트, 프로필 동기화, 구조화 응답 처리의 중심 클래스입니다.
 
-1. **NPC Profile 생성**: `우클릭 → Create → LLM NPC Dialogue → NPC Profile`
-2. **Inspector 설정**: 이름, System Prompt, 감정/음성 옵션
-3. **NPC 오브젝트**: `NPCDialogueManager` 컴포넌트 추가 → Profile + API Key 연결
-4. **UI**: `SampleDialogueUI`로 채팅 UI 구성
-5. **실행!**
+- `Packages/com.junwoo.llm-npc-dialogue/Runtime/LLMClient.cs`
+  OpenAI API 요청과 스트리밍 응답을 담당합니다.
 
-### 다중 NPC 그룹 채팅
+- `Packages/com.junwoo.llm-npc-dialogue/Runtime/NPCProfile.cs`
+  NPC 이름, 설명, 시스템 프롬프트, 모델 설정, 감정/TTS 옵션을 관리합니다.
 
-1. 각 NPC마다 `NPCDialogueManager` 구성
-2. 빈 GameObject에 `GroupChatDirector` 추가
-3. Inspector에서 NPC 등록 (NPCAgent 목록)
-4. `GroupChatDirector.SendPlayerMessage()` 호출
+- `Packages/com.junwoo.llm-npc-dialogue/Runtime/GroupChatDirector.cs`
+  여러 NPC가 같은 대화 맥락에서 순차적으로 응답하도록 조율합니다.
 
-### TTS 음성 활성화
-
-1. NPC에 `NPCVoiceController` 추가 (AudioSource 자동 생성)
-2. NPC Profile에서 `Enable TTS = true` 설정
-3. Voice 선택 (alloy / echo / fable / onyx / nova / shimmer)
-
-### 감정 표현 활성화
-
-1. NPC에 `NPCEmotionController` 추가
-2. SkinnedMeshRenderer (블렌드 쉐이프) 연결
-3. NPC Profile에서 `Enable Emotion Expression = true` 설정
-4. NPC Profile에서 `Use Structured Output = true` 설정 (LLM이 감정 정보 반환)
-
----
-
-## 🏗 아키텍처 (v2)
-
-```
-┌────────────────────────────────────────────────────────────┐
-│                      SampleDialogueUI                       │
-│              (UGUI 채팅 UI - 단일/그룹 모두 지원)              │
-└──────────────────────┬─────────────────────────────────────┘
-                       │ events
-┌──────────────────────▼─────────────────────────────────────┐
-│  ┌──────────────────────────────────────────────────────┐  │
-│  │              GroupChatDirector                        │  │
-│  │         (다중 NPC 채팅 오케스트레이터)                  │  │
-│  │  ┌──────────┐ ┌──────────┐ ┌──────────────────────┐  │  │
-│  │  │NPCAgent 1│ │NPCAgent 2│ │Shared Conversation   │  │  │
-│  │  │          │ │          │ │+ Shared LLMClient     │  │  │
-│  │  └────┬─────┘ └────┬─────┘ └──────────────────────┘  │  │
-│  └───────┼─────────────┼────────────────────────────────┘  │
-│          │             │                                    │
-│  ┌───────▼─────────────▼────────────────────────────────┐  │
-│  │              NPCDialogueManager (per NPC)             │  │
-│  │  ┌────────────┐ ┌────────────┐ ┌──────────────────┐  │  │
-│  │  │NPCProfile  │ │Conversation│ │   LLMClient      │  │  │
-│  │  │(Scriptable)│ │  History   │ │(Newtonsoft+SSE)  │  │  │
-│  │  └──────┬─────┘ └────────────┘ └──────────────────┘  │  │
-│  └─────────┼─────────────────────────────────────────────┘  │
-│            │                                                 │
-│  ┌─────────▼─────────────────────────────────────────────┐  │
-│  │  NPCVoiceController  │  NPCEmotionController          │  │
-│  │  (OpenAI TTS)        │  (Blend Shapes + Animator)     │  │
-│  └──────────────────────┴────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 📦 패키지 구성
-
-```
-Runtime/
-├── NPCProfile.cs              NPC 설정 ScriptableObject (v2)
-├── LLMNPCResponse.cs          구조화 응답 + 파서 + EmotionType
-├── LLMClient.cs               OpenAI API 클라이언트 (Newtonsoft + SSE)
-├── ConversationHistory.cs     대화 기록 + 다중 화자 지원
-├── NPCDialogueManager.cs      대화 컨트롤러 (통합 버전)
-├── GroupChatDirector.cs       다중 NPC 채팅 디렉터
-├── NPCAgent.cs                개별 NPC 에이전트
-├── NPCVoiceController.cs      TTS 음성 컨트롤러
-├── NPCEmotionController.cs    감정/애니메이션 컨트롤러
-└── UnityMainThreadDispatcher.cs [DEPRECATED]
-
-Editor/
-└── NPCProfileEditor.cs       커스텀 인스펙터 (v2 업데이트)
-
-Samples~/BasicDialogue/
-└── Scripts/SampleDialogueUI.cs  UGUI 채팅 UI (v2)
-```
-
----
-
-## 🎭 NPC 프리셋 (5종)
-
-| 프리셋 | 말투 | Temperature | 기본 감정 |
-|--------|------|:-----------:|:---------:|
-| 🌾 친절한 마을 NPC | 따뜻하고 친근함 | 0.7 | 😊 Happy |
-| 🔮 수수께끼의 현자 | 은유적, 신비로움 | 0.9 | 🤔 Thoughtful |
-| 🗡️ 장난꾸러기 도적 | 재치있고 장난기 | 1.0 | 🤩 Excited |
-| ⚔️ 엄숙한 기사 | 격식있고 품위있음 | 0.5 | 🗿 Neutral |
-| 💰 상인 | 활기차고 계산적 | 0.8 | 😊 Happy |
-
----
-
-## 🔊 TTS 음성 옵션
-
-| Voice | 특징 | 추천 |
-|-------|------|------|
-| `alloy` | 중립적, 다재다능 | 기본 |
-| `echo` | 낮고 차분한 | 현자, 기사 |
-| `fable` | 밝고 경쾌한 | 상인 |
-| `onyx` | 깊고 강한 | 악역, 보스 |
-| `nova` | 부드러운 여성 | 친절한 NPC |
-| `shimmer` | 맑은 여성 | 요정, 엘프 |
-
----
-
-## 🎯 Structured Output (JSON Schema)
-
-NPC 응답을 구조화된 JSON으로 받으면 감정/애니메이션을 자동으로 처리할 수 있습니다:
+## Structured Output 예시
 
 ```json
 {
@@ -164,31 +66,29 @@ NPC 응답을 구조화된 JSON으로 받으면 감정/애니메이션을 자동
   "emotion": "happy",
   "animation": "wave",
   "next_speaker": null,
-  "internal_thought": "Another customer..."
+  "internal_thought": "Another customer arrived."
 }
 ```
 
-**활성화**: NPC Profile → `Use Structured Output = true`
+이 구조를 사용하면 NPC 대사뿐 아니라 감정, 제스처, 다음 화자까지 게임 로직과 연결할 수 있습니다.
 
----
+## 포트폴리오에서 강조할 점
 
-## 📋 Requirements
+이 프로젝트는 게임 개발과 AI 활용 능력을 동시에 보여주는 보조 포트폴리오입니다.
+게임 회사에는 `NPC 대화 시스템`, `게임 AI`, `Unity 패키지화`를 강조하고, AI 회사에는 `LLM API 연동`, `구조화 응답`, `서비스형 컴포넌트 설계`를 강조하는 것이 좋습니다.
 
-- Unity 2022.3+
-- Newtonsoft Json (package dependency)
-- TextMeshPro (package dependency)
-- OpenAI API Key ([platform.openai.com](https://platform.openai.com/api-keys))
+## 요구 사항
 
----
+- Unity 2022.3 이상
+- Newtonsoft.Json
+- TextMeshPro
+- OpenAI API Key
 
-## 📜 라이선스
+## 기술 스택
 
-MIT License — 자유롭게 사용/수정/배포하세요.
-
----
-
-## 👨‍💻 제작
-
-**Junwoo Kim** — Game & AI Developer
-
-[GitHub](https://github.com/junwoo1206112) | [Portfolio](http://164.68.110.20)
+- Unity
+- C#
+- OpenAI API
+- ScriptableObject
+- UGUI
+- TTS
