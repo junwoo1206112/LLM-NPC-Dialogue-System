@@ -37,6 +37,9 @@ namespace Junwoo.LLMNPCDialogue
         [Tooltip("NPC 감정 컨트롤러 (연결 시 표정/애니메이션 자동)")]
         public NPCEmotionController emotionController;
 
+        [Tooltip("누적 감정·관계·기억 상태. 연결하면 다음 대화의 LLM 문맥에 반영됩니다.")]
+        public NPCEmotionalState emotionalState;
+
         [Header("디버그")]
         [SerializeField] private bool debugLogging = false;
 
@@ -113,6 +116,7 @@ namespace Junwoo.LLMNPCDialogue
             if (!ValidateConfig()) return;
 
             state = DialogueState.WaitingForResponse;
+            RefreshSystemMessage();
             conversation.AddUserMessage(message, "player");
             Log($"[{NpcName}] Player: {message}");
 
@@ -222,6 +226,14 @@ namespace Junwoo.LLMNPCDialogue
             emotionController = ec;
         }
 
+        /// <summary>게임 이벤트가 NPC의 장기 감정과 기억에 미치는 영향을 기록합니다.</summary>
+        public void RecordInteraction(NPCEmotionalState.InteractionType type, string summary = null, float strength = 1f)
+        {
+            if (emotionalState == null) emotionalState = GetComponent<NPCEmotionalState>();
+            emotionalState?.RecordInteraction(type, summary, strength);
+            RefreshSystemMessage();
+        }
+
         // ======================================================================
         // Private
         // ======================================================================
@@ -315,7 +327,17 @@ namespace Junwoo.LLMNPCDialogue
                 prompt += "\n\n" + ResponseParser.BuildStructuredOutputPrompt();
             }
 
+            if (emotionalState != null)
+            {
+                prompt += "\n\n" + emotionalState.BuildPromptContext();
+            }
+
             return prompt;
+        }
+
+        private void RefreshSystemMessage()
+        {
+            if (conversation != null) conversation.SetSystemMessage(BuildSystemMessage());
         }
 
         private void ConfigureStructuredOutputIfNeeded()

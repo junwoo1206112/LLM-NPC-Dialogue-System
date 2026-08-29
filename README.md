@@ -24,6 +24,7 @@ NPC별 프로필, 대화 기록, 스트리밍 응답, 구조화된 JSON 응답, 
 | Group Chat | 여러 NPC가 순차적으로 응답하는 대화 디렉터 |
 | Expression | 감정 타입, 제스처, Blend Shape/Animator 연동 |
 | Voice | OpenAI TTS 기반 NPC 음성 출력 |
+| Emotional State | 신뢰·호감·불안·분노·사건 기억을 누적하고 다음 대화의 LLM 문맥에 반영 |
 
 ## 설치 방법
 
@@ -41,6 +42,18 @@ https://github.com/junwoo1206112/LLM-NPC-Dialogue-System.git?path=Packages/com.j
 4. NPC GameObject에 `NPCDialogueManager`를 추가합니다.
 5. Inspector에서 NPC Profile과 API Key를 연결합니다.
 6. 샘플 UI 또는 직접 만든 UI에서 `SendMessage()`를 호출합니다.
+
+## 누적 감정과 기억 사용하기
+
+NPC GameObject에 `NPCEmotionalState`를 추가하고 `NPCDialogueManager`의 **Emotional State** 슬롯에 연결합니다. 이 컴포넌트는 신뢰, 호감, 불안, 분노와 최근 사건 기억을 관리합니다. 수치는 게임 로직이 결정하므로 LLM이 임의로 관계도를 조작하지 않습니다.
+
+```csharp
+dialogueManager.RecordInteraction(
+    NPCEmotionalState.InteractionType.KeptPromise,
+    "플레이어가 약속한 약초를 가져왔다.");
+```
+
+각 상호작용 후 상태와 기억은 다음 대화의 시스템 문맥에 주입됩니다. 따라서 같은 NPC라도 도움을 받으면 더 협조적이 되고, 거짓말·모욕·위협을 기억하면 불신하거나 경계하는 반응을 보입니다. `persistWithPlayerPrefs`를 켜면 게임 재시작 후에도 상태를 유지합니다.
 
 ## 대표 코드
 
